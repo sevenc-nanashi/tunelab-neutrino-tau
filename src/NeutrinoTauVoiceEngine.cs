@@ -14,7 +14,8 @@ public unsafe sealed class NeutrinoTauVoiceEngine : IVoiceSynthesisEngine, IExte
     {
         var properties = new OrderedMap<PropertyKey, IControllerConfig>
         {
-            { (NeutrinoPathSettingKey, "NEUTRINO Path"), TextBoxConfig.Create(string.Empty) },
+            { (NeutrinoPathSettingKey, "NEUTRINO Path"), PathPickerConfig.CreateFolder() },
+            { (PreserveSynthesisFilesSettingKey, "Preserve synthesis files"), CheckBoxConfig.Create(false) },
         };
         return ObjectConfig.Create(properties);
     }
@@ -22,13 +23,18 @@ public unsafe sealed class NeutrinoTauVoiceEngine : IVoiceSynthesisEngine, IExte
     public void ApplySettings(PropertyObject settings)
     {
         var neutrinoPath = settings.GetString(NeutrinoPathSettingKey, string.Empty);
-        if (_nativeEngine != null && neutrinoPath != _neutrinoPath)
+        var preserveSynthesisFiles = settings.GetBoolean(PreserveSynthesisFilesSettingKey, false);
+        if (
+          _nativeEngine != null
+          && (neutrinoPath != _neutrinoPath || preserveSynthesisFiles != _preserveSynthesisFiles)
+        )
         {
             TuneLabContext.Global.GetLogger().Info(
-              "The updated NEUTRINO path will be applied after restarting TuneLab."
+              "The updated Neutrino Tau settings will be applied after restarting TuneLab."
             );
         }
         _neutrinoPath = neutrinoPath;
+        _preserveSynthesisFiles = preserveSynthesisFiles;
     }
 
     public void Init()
@@ -57,6 +63,7 @@ public unsafe sealed class NeutrinoTauVoiceEngine : IVoiceSynthesisEngine, IExte
             _nativeEngine = Native.NativeMethods.neutrino_tau_create_engine(
               enginePathPtr,
               neutrinoPathPtr,
+              _preserveSynthesisFiles ? (byte)1 : (byte)0,
               &errorPtr
             );
             if (_nativeEngine == null)
@@ -187,9 +194,11 @@ public unsafe sealed class NeutrinoTauVoiceEngine : IVoiceSynthesisEngine, IExte
 
     private Native.CEngine* _nativeEngine;
     private string _neutrinoPath = string.Empty;
+    private bool _preserveSynthesisFiles;
     private readonly OrderedMap<string, VoiceSourceInfo> _voiceSourceInfos = [];
 
     private const string NeutrinoPathSettingKey = "neutrino_path";
+    private const string PreserveSynthesisFilesSettingKey = "preserve_synthesis_files";
     private static readonly OrderedMap<PropertyKey, AutomationConfig> EmptyAutomationConfigs = [];
     private static readonly ObjectConfig PartPropertyConfig = ObjectConfig.Create(
       new OrderedMap<PropertyKey, IControllerConfig>

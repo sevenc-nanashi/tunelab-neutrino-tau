@@ -8,10 +8,10 @@ Neutrino Tau for TuneLab は [TuneLab](https://github.com/LiuYunPlayer/TuneLab) 
 ## インストール
 
 1. [Neutrino](https://studio-neutrino.com/) （**調声支援ツール同梱版**）の最新版をダウンロードしてインストールします。
-2. [TuneLab](https://github.com/LiuYunPlayer/TuneLab) の最新版をダウンロードしてインストールします。
+2. [TuneLab](https://github.com/LiuYunPlayer/TuneLab) 2.1.0 以降をダウンロードしてインストールします。
 3. [Releases](https://github.com/sevenc-nanashi/tunelab-neutrino-tau/releases) から最新の `tunelab-neutrino-tau-x.x.x.tlx` をダウンロードします。
 4. `Extensions`から`Install/Update...`からダウンロードした `.tlx` ファイルを選択してインストールします。
-5. TuneLab の `Settings` > `Extensions` > `Neutrino Tau` を開き、`NEUTRINO Path` に NEUTRINO のインストール先を設定します。
+5. TuneLab の `Settings` > `Extensions` > `Neutrino Tau` を開き、`NEUTRINO Path` の `...` ボタンから NEUTRINO のインストール先フォルダーを選択します。
 
 ## パートのプロパティ
 

@@ -3,7 +3,7 @@
   "name": "Neutrino Tau",
   "author": "sevenc-nanashi",
   "description": "NEUTRINO voice synthesis support for TuneLab.",
-  "sdk-version": "1.0",
+  "sdk-version": "1.1",
   "type": "voice",
   "engine": "neutrino-tau",
   "class": "NeutrinoTau.NeutrinoTauVoiceEngine",

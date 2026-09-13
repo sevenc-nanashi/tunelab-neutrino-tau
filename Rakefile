@@ -7,6 +7,10 @@ task :link do
   target_destination = ENV["APPDATA"] + "/TuneLab/Extensions/Neutrino Tau"
   # output_dir = "#{__dir__}/bin/Debug/net8.0"
   # nuget_dir = ENV["USERPROFILE"] + "/.nuget/packages"
+  if Dir.exist?(target_destination)
+    puts "Removing existing directory: #{target_destination}"
+    FileUtils.rm_rf(target_destination)
+  end
   mkdir_p target_destination
   ln_s "#{__dir__}/src/manifest.json", target_destination + "/manifest.json", force: true
   ln_s "#{__dir__}/src/docs/introduction.en.md", target_destination + "/introduction.en.md", force: true

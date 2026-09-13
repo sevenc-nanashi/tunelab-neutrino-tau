@@ -71,6 +71,7 @@ pub unsafe extern "C" fn neutrino_tau_destroy_cancel_token(token: *mut CancelTok
 pub unsafe extern "C" fn neutrino_tau_create_engine(
     dll_path: *const std::ffi::c_char,
     neutrino_path: *const std::ffi::c_char,
+    preserve_synthesis_files: u8,
     err: *mut *mut std::ffi::c_char,
 ) -> *mut CEngine {
     let dll_path = unsafe {
@@ -103,7 +104,7 @@ pub unsafe extern "C" fn neutrino_tau_create_engine(
     };
     let neutrino_path = std::path::PathBuf::from(neutrino_path);
 
-    let engine = match engine::Engine::new(dll_path, neutrino_path) {
+    let engine = match engine::Engine::new(dll_path, neutrino_path, preserve_synthesis_files != 0) {
         Ok(engine) => engine,
         Err(e) => {
             if !err.is_null() {

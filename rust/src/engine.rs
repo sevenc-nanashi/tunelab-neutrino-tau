@@ -6,12 +6,13 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug)]
 pub struct Engine {
     dll_path: PathBuf,
     neutrino_path: std::path::PathBuf,
+    preserve_synthesis_files: bool,
     server: Option<std::process::Child>,
 }
 
@@ -39,6 +40,7 @@ impl Engine {
     pub fn new(
         dll_path: std::path::PathBuf,
         neutrino_path: std::path::PathBuf,
+        preserve_synthesis_files: bool,
     ) -> anyhow::Result<Self> {
         init_logger(&dll_path);
         info!("Creating engine. dll_dir={}", dll_path.display());
@@ -65,6 +67,7 @@ impl Engine {
         Ok(Self {
             dll_path,
             neutrino_path,
+            preserve_synthesis_files,
             server: None,
         })
     }
@@ -149,10 +152,12 @@ impl Engine {
             Self::prepare_synthesis_input(synthesis_task_json).inspect_err(|e| {
                 error!("Failed to prepare synthesis input: {}", e);
             })?;
+        let synthesis_log_prefix = self.create_synthesis_log_prefix()?;
 
         let timings = self.synthesize_timing(
             &payload.voice_id,
             &prepared_scores.waveform_score,
+            synthesis_log_prefix.as_deref(),
             cancel_token,
         )?;
         let mapped_phoneme_groups =
@@ -179,6 +184,7 @@ impl Engine {
             &payload.voice_id,
             &style_f0_score,
             &f0_phonemes,
+            synthesis_log_prefix.as_deref(),
             cancel_token,
         )?;
         // Infer f0 on style-shifted notes, then shift f0 back to the original key.
@@ -189,8 +195,9 @@ impl Engine {
             &f0_values,
             tunelab_start_in_synthesis_time,
         );
-        let shifted_mapped_f0_values =
+        let mut shifted_mapped_f0_values =
             Self::shift_f0_by_cents(&mapped_f0_values, payload.pitch_shift_cents);
+        Self::truncate_f0_to_timing(&mut shifted_mapped_f0_values, &waveform_phonemes);
 
         let style_waveform_score =
             Self::transpose_score_pitches(&prepared_scores.waveform_score, payload.style_shift);
@@ -201,6 +208,7 @@ impl Engine {
             &waveform_score,
             &waveform_phonemes,
             &shifted_mapped_f0_values,
+            synthesis_log_prefix.as_deref(),
             cancel_token,
         )?;
         let response = Self::build_synthesis_response(
@@ -220,6 +228,31 @@ impl Engine {
 
     fn build_log_path(dll_path: &Path) -> PathBuf {
         dll_path.join(LOG_FILE_NAME)
+    }
+
+    fn create_synthesis_log_prefix(&self) -> anyhow::Result<Option<PathBuf>> {
+        if !self.preserve_synthesis_files {
+            return Ok(None);
+        }
+
+        let log_dir = self.dll_path.join("synthesis_log");
+        std::fs::create_dir_all(&log_dir).map_err(|e| {
+            anyhow::anyhow!(
+                "Failed to create synthesis log directory at {}: {}",
+                log_dir.display(),
+                e
+            )
+        })?;
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| anyhow::anyhow!("System clock is before the UNIX epoch: {}", e))?
+            .as_nanos();
+        let prefix = log_dir.join(timestamp.to_string());
+        info!(
+            "Preserving synthesis files with prefix: {}",
+            prefix.display()
+        );
+        Ok(Some(prefix))
     }
 
     fn transpose_score_pitches(
@@ -266,6 +299,31 @@ impl Engine {
             return f0_values.to_vec();
         }
         Self::shift_f0_by_semitones(f0_values, cents / 100.0)
+    }
+
+    fn truncate_f0_to_timing(
+        f0_values: &mut Vec<f32>,
+        timings: &[crate::synthesizer::TimingLabel],
+    ) {
+        const FRAME_DURATION_NS: u64 = 10_000_000;
+        let end_time_ns = timings
+            .last()
+            .expect("waveform timings must contain a trailing pause")
+            .end_time_ns;
+        let expected_frames = end_time_ns
+            .checked_add(FRAME_DURATION_NS / 2)
+            .expect("waveform timing end must fit in nanoseconds")
+            / FRAME_DURATION_NS;
+        let expected_frames =
+            usize::try_from(expected_frames).expect("waveform frame count must fit in usize");
+        if f0_values.len() > expected_frames {
+            info!(
+                "Truncating f0 from {} to {} frames to match waveform timing",
+                f0_values.len(),
+                expected_frames
+            );
+            f0_values.truncate(expected_frames);
+        }
     }
 
     fn prepare_synthesis_input(
@@ -357,46 +415,59 @@ impl Engine {
             prepared_scores.f0_score.tempo,
         );
         let mut f0_phoneme_groups = waveform_phoneme_groups.to_vec();
-        let mut split_heads = std::collections::HashSet::new();
-        let mut head_end_times = std::collections::HashMap::new();
-        let mut last_continuations = std::collections::HashMap::new();
+        let last_continuations = prepared_scores
+            .continuations
+            .iter()
+            .enumerate()
+            .filter_map(|(index, continuation)| {
+                continuation.as_ref().map(|c| (c.head_note_index, index))
+            })
+            .collect::<std::collections::HashMap<_, _>>();
 
         for (note_index, continuation) in prepared_scores.continuations.iter().enumerate() {
             let Some(continuation) = continuation else {
                 continue;
             };
-            let (start_time_ns, end_time_ns) = note_ranges[note_index + 1];
-            if split_heads.insert(continuation.head_note_index) {
-                let head_phoneme = f0_phoneme_groups[continuation.head_note_index + 1]
-                    .last_mut()
-                    .ok_or_else(|| anyhow::anyhow!("Continuation head has no phonemes"))?;
-                if start_time_ns < head_phoneme.start_time_ns {
-                    anyhow::bail!(
-                        "Continuation at index {} starts before the head phoneme",
-                        note_index
-                    );
+            let head_index = continuation.head_note_index;
+            let last_index = last_continuations[&head_index];
+            let head_phoneme = waveform_phoneme_groups[head_index + 1]
+                .last()
+                .ok_or_else(|| anyhow::anyhow!("Continuation head has no phonemes"))?;
+            let score_start = note_ranges[head_index + 1].0;
+            let score_end = note_ranges[last_index + 1].1;
+            if score_end <= score_start || head_phoneme.end_time_ns <= head_phoneme.start_time_ns {
+                anyhow::bail!("Continuation head and score must have positive durations");
+            }
+            let rescale = note_ranges[head_index + 2].0 <= head_phoneme.start_time_ns
+                || note_ranges[last_index + 1].0 >= head_phoneme.end_time_ns;
+            let split_time = |time_ns: u64| {
+                if !rescale {
+                    return time_ns;
                 }
-                head_end_times.insert(continuation.head_note_index, head_phoneme.end_time_ns);
-                head_phoneme.end_time_ns = start_time_ns;
+                // Fit every pitch-bearing slice inside the original vowel when the
+                // score boundaries would overlap the following phoneme or create empty slices.
+                head_phoneme.start_time_ns
+                    + (((time_ns - score_start) as u128
+                        * (head_phoneme.end_time_ns - head_phoneme.start_time_ns) as u128)
+                        / (score_end - score_start) as u128) as u64
+            };
+            let start_time_ns = split_time(note_ranges[note_index + 1].0);
+            let end_time_ns = if note_index == last_index {
+                head_phoneme.end_time_ns
+            } else {
+                split_time(note_ranges[note_index + 2].0)
+            };
+            if note_index == head_index + 1 {
+                f0_phoneme_groups[head_index + 1]
+                    .last_mut()
+                    .expect("continuation head must have phonemes")
+                    .end_time_ns = start_time_ns;
             }
             f0_phoneme_groups[note_index + 1] = vec![crate::synthesizer::TimingLabel {
                 start_time_ns,
                 end_time_ns,
                 phoneme: continuation.phoneme.clone(),
             }];
-            last_continuations.insert(continuation.head_note_index, note_index);
-        }
-
-        for (head_note_index, continuation_note_index) in last_continuations {
-            let inferred_end = head_end_times[&head_note_index];
-            let continuation_phoneme = &mut f0_phoneme_groups[continuation_note_index + 1][0];
-            if inferred_end < continuation_phoneme.start_time_ns {
-                anyhow::bail!(
-                    "Continuation at index {} ends before its phoneme starts",
-                    continuation_note_index
-                );
-            }
-            continuation_phoneme.end_time_ns = inferred_end;
         }
 
         Ok(f0_phoneme_groups)
@@ -545,6 +616,7 @@ impl Engine {
         &mut self,
         voice_id: &str,
         score: &crate::neutrino_score::Score,
+        synthesis_log_prefix: Option<&Path>,
         cancel_token: &Arc<AtomicBool>,
     ) -> anyhow::Result<Vec<crate::synthesizer::TimingLabel>> {
         let label_file = tempfile::NamedTempFile::new()
@@ -577,7 +649,7 @@ impl Engine {
         let model_dir = self.neutrino_path.join("model").join(voice_id);
         let model_dir = model_dir.to_string_lossy().to_string();
         let cpu_count = num_cpus::get().to_string();
-        self.invoke_client(
+        self.invoke_client_and_preserve_files(
             &[
                 label_path.as_str(),
                 generated_label_path.as_str(),
@@ -594,6 +666,14 @@ impl Engine {
                 "--skip-wav",
             ],
             cancel_token,
+            synthesis_log_prefix,
+            [
+                label_file.path(),
+                generated_label_file.path(),
+                f0_file.path(),
+                melspec_file.path(),
+                generated_wav_file.path(),
+            ],
         )?;
         let label_data = std::fs::read_to_string(generated_label_path)
             .map_err(|e| anyhow::anyhow!("Failed to read generated label file: {}", e))?;
@@ -632,6 +712,7 @@ impl Engine {
         voice_id: &str,
         score: &crate::neutrino_score::Score,
         timings: &[crate::synthesizer::TimingLabel],
+        synthesis_log_prefix: Option<&Path>,
         cancel_token: &Arc<AtomicBool>,
     ) -> anyhow::Result<Vec<f32>> {
         let label_file = tempfile::NamedTempFile::new()
@@ -674,7 +755,7 @@ impl Engine {
         let model_dir = self.neutrino_path.join("model").join(voice_id);
         let model_dir = model_dir.to_string_lossy().to_string();
         let cpu_count = num_cpus::get().to_string();
-        self.invoke_client(
+        self.invoke_client_and_preserve_files(
             &[
                 label_path.as_str(),
                 generated_label_path.as_str(),
@@ -691,6 +772,14 @@ impl Engine {
                 "--skip-wav",
             ],
             cancel_token,
+            synthesis_log_prefix,
+            [
+                label_file.path(),
+                generated_label_file.path(),
+                f0_file.path(),
+                melspec_file.path(),
+                generated_wav_file.path(),
+            ],
         )?;
         let f0_data = std::fs::read(&f0_path)
             .map_err(|e| anyhow::anyhow!("Failed to read generated f0 file: {}", e))?;
@@ -698,9 +787,7 @@ impl Engine {
             .as_chunks::<4>()
             .0
             .into_iter()
-            .map(|bytes| {
-                f32::from_le_bytes(*bytes)
-            })
+            .map(|bytes| f32::from_le_bytes(*bytes))
             .collect();
         Ok(f0_values)
     }
@@ -711,6 +798,7 @@ impl Engine {
         score: &crate::neutrino_score::Score,
         timings: &[crate::synthesizer::TimingLabel],
         f0_values: &[f32],
+        synthesis_log_prefix: Option<&Path>,
         cancel_token: &Arc<AtomicBool>,
     ) -> anyhow::Result<WavData> {
         let label_file = tempfile::NamedTempFile::new()
@@ -762,7 +850,7 @@ impl Engine {
         let model_dir = self.neutrino_path.join("model").join(voice_id);
         let model_dir = model_dir.to_string_lossy().to_string();
         let cpu_count = num_cpus::get().to_string();
-        self.invoke_client(
+        self.invoke_client_and_preserve_files(
             &[
                 label_path.as_str(),
                 generated_label_path.as_str(),
@@ -778,11 +866,59 @@ impl Engine {
                 "--skip-f0",
             ],
             cancel_token,
+            synthesis_log_prefix,
+            [
+                label_file.path(),
+                generated_label_file.path(),
+                f0_file.path(),
+                melspec_file.path(),
+                generated_wav_file.path(),
+            ],
         )?;
         let (wav_header, samples) =
             wav_io::read_from_file(std::fs::File::open(&generated_wav_path)?)
                 .map_err(|e| anyhow::anyhow!("Failed to parse generated wav data: {}", e))?;
         Ok((wav_header, samples))
+    }
+
+    fn invoke_client_and_preserve_files(
+        &mut self,
+        args: &[&str],
+        cancel_token: &Arc<AtomicBool>,
+        synthesis_log_prefix: Option<&Path>,
+        synthesis_files: [&Path; 5],
+    ) -> anyhow::Result<String> {
+        let client_result = self.invoke_client(args, cancel_token);
+        if let Some(prefix) = synthesis_log_prefix {
+            if let Err(e) = Self::preserve_synthesis_files(prefix, synthesis_files) {
+                if client_result.is_ok() {
+                    return Err(e);
+                }
+                error!(
+                    "Failed to preserve synthesis files after client failure: {}",
+                    e
+                );
+            }
+        }
+        client_result
+    }
+
+    fn preserve_synthesis_files(prefix: &Path, files: [&Path; 5]) -> anyhow::Result<()> {
+        for (extension, source) in ["lab", "timing.lab", "f0", "melspec", "wav"]
+            .into_iter()
+            .zip(files)
+        {
+            let destination = prefix.with_extension(extension);
+            std::fs::copy(source, &destination).map_err(|e| {
+                anyhow::anyhow!(
+                    "Failed to preserve {} at {}: {}",
+                    source.display(),
+                    destination.display(),
+                    e
+                )
+            })?;
+        }
+        Ok(())
     }
 
     fn invoke_client(
@@ -1043,6 +1179,67 @@ mod tests {
     }
 
     #[test]
+    fn preserves_synthesis_files_with_timestamp_extensions() {
+        let source_dir = tempfile::tempdir().expect("source directory should be created");
+        let destination_dir = tempfile::tempdir().expect("destination directory should be created");
+        let sources = [
+            ("input", b"label".as_slice()),
+            ("timing", b"timing".as_slice()),
+            ("f0", b"f0".as_slice()),
+            ("melspec", b"melspec".as_slice()),
+            ("wav", b"wav".as_slice()),
+        ];
+        let source_paths = sources
+            .iter()
+            .map(|(name, contents)| {
+                let path = source_dir.path().join(name);
+                std::fs::write(&path, contents).expect("source file should be written");
+                path
+            })
+            .collect::<Vec<_>>();
+        let prefix = destination_dir.path().join("123456789");
+
+        Engine::preserve_synthesis_files(
+            &prefix,
+            [
+                &source_paths[0],
+                &source_paths[1],
+                &source_paths[2],
+                &source_paths[3],
+                &source_paths[4],
+            ],
+        )
+        .expect("synthesis files should be preserved");
+
+        for (extension, expected) in [
+            ("lab", b"label".as_slice()),
+            ("timing.lab", b"timing".as_slice()),
+            ("f0", b"f0".as_slice()),
+            ("melspec", b"melspec".as_slice()),
+            ("wav", b"wav".as_slice()),
+        ] {
+            assert_eq!(
+                std::fs::read(prefix.with_extension(extension))
+                    .expect("preserved file should be readable"),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn truncates_only_excess_f0_frames_to_waveform_timing() {
+        let timings = vec![timing(0, 4_256_166_600, "pau")];
+        let mut excessive_f0 = vec![0.0; 433];
+        Engine::truncate_f0_to_timing(&mut excessive_f0, &timings);
+        assert_eq!(excessive_f0.len(), 426);
+
+        let timings = vec![timing(0, 10_500_000_000, "pau")];
+        let mut accepted_short_f0 = vec![0.0; 1049];
+        Engine::truncate_f0_to_timing(&mut accepted_short_f0, &timings);
+        assert_eq!(accepted_short_f0.len(), 1049);
+    }
+
+    #[test]
     fn expands_only_f0_phonemes_at_continuation_boundaries() {
         let prepared_scores = crate::synthesizer::prepare_scores(&[
             note(0.0, 0.5, 60, "さ"),
@@ -1086,5 +1283,92 @@ mod tests {
         assert_eq!(response_groups[0].phonemes.len(), 2);
         assert_eq!(response_groups[0].phonemes[1].end_time, 0.95);
         assert!(response_groups[1].phonemes.is_empty());
+    }
+
+    #[test]
+    fn fits_consecutive_continuations_inside_a_short_inferred_vowel() {
+        let prepared_scores = crate::synthesizer::prepare_scores(&[
+            note(0.0, 0.5, 60, "あ"),
+            note(0.5, 1.0, 62, "ー"),
+            note(1.0, 1.5, 64, "ー"),
+        ])
+        .expect("consecutive continuations should be prepared");
+        let waveform_groups = vec![
+            vec![timing(0, 1_000_000_000, "pau")],
+            vec![timing(1_000_000_000, 1_900_000_000, "a")],
+            Vec::new(),
+            Vec::new(),
+            vec![timing(1_900_000_000, 3_500_000_000, "pau")],
+        ];
+
+        let f0_groups = Engine::build_f0_phonemes(&prepared_scores, &waveform_groups)
+            .expect("consecutive continuations should be expanded");
+
+        assert_eq!(f0_groups[1][0].end_time_ns, 1_300_000_000);
+        assert_eq!(f0_groups[2][0].start_time_ns, 1_300_000_000);
+        assert_eq!(f0_groups[2][0].end_time_ns, 1_600_000_000);
+        assert_eq!(f0_groups[3][0].start_time_ns, 1_600_000_000);
+        assert_eq!(f0_groups[3][0].end_time_ns, 1_900_000_000);
+    }
+
+    #[test]
+    fn continuation_splits_preserve_the_waveform_timeline() {
+        let prepared_scores = crate::synthesizer::prepare_scores(&[
+            note(0.0, 0.25, 71, "と"),
+            note(0.25, 1.0 / 3.0, 73, "-"),
+            note(1.0 / 3.0, 5.0 / 12.0, 71, "-"),
+            note(5.0 / 12.0, 0.5, 69, "-"),
+            note(0.5, 0.75, 66, "そ"),
+        ])
+        .expect("continuations should be prepared");
+
+        // First case reproduces the logged 167ms overlap; also cover a late vowel
+        // onset and a vowel whose end falls exactly on a continuation boundary.
+        for (vowel_start, vowel_end) in [
+            (1_002_000_000, 1_333_000_000),
+            (1_300_000_000, 1_450_000_000),
+            (1_002_000_000, 1_250_000_000),
+        ] {
+            let waveform_groups = vec![
+                vec![timing(0, 942_000_000, "pau")],
+                vec![
+                    timing(942_000_000, vowel_start, "t"),
+                    timing(vowel_start, vowel_end, "o"),
+                ],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                vec![
+                    timing(vowel_end, 1_507_000_000, "s"),
+                    timing(1_507_000_000, 1_681_000_000, "o"),
+                ],
+                vec![timing(1_681_000_000, 2_750_000_000, "pau")],
+            ];
+            let f0_groups = Engine::build_f0_phonemes(&prepared_scores, &waveform_groups)
+                .expect("continuations should fit inside the inferred vowel");
+            let f0_phonemes = f0_groups.iter().flatten().collect::<Vec<_>>();
+
+            assert_eq!(
+                f0_phonemes.len(),
+                crate::neutrino_score::compose_labels_from_score(&prepared_scores.f0_score)
+                    .expect("f0 labels should be composed")
+                    .len()
+            );
+            for phoneme in &f0_phonemes {
+                assert!(phoneme.start_time_ns < phoneme.end_time_ns);
+            }
+            for pair in f0_phonemes.windows(2) {
+                assert_eq!(pair[0].end_time_ns, pair[1].start_time_ns);
+            }
+            assert_eq!(
+                f0_phonemes
+                    .iter()
+                    .map(|p| p.end_time_ns - p.start_time_ns)
+                    .sum::<u64>(),
+                2_750_000_000
+            );
+            assert_eq!(f0_groups[5][0].start_time_ns, vowel_end);
+            assert_eq!(f0_groups[6][0].start_time_ns, 1_681_000_000);
+        }
     }
 }

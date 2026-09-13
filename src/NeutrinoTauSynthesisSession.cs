@@ -33,8 +33,10 @@ internal sealed class NeutrinoTauSynthesisSession : IVoiceSynthesisSession
         context.PartProperties.Modified.Subscribe(MarkDirty, _subscriptions);
         context.Pitch.RangeModified.Subscribe(OnRangeModified, _subscriptions);
         context.PitchDeviation.RangeModified.Subscribe(OnRangeModified, _subscriptions);
+        context.Committed.Subscribe(EnsureResegmented, _subscriptions);
 
         _needsResegment = true;
+        EnsureResegmented();
     }
 
     public string DefaultLyric => "a";
@@ -47,7 +49,7 @@ internal sealed class NeutrinoTauSynthesisSession : IVoiceSynthesisSession
     {
         get
         {
-            EnsureResegmented();
+            // The host reads Status during rendering; it must not change audio segments or raise events.
             return _pieces.Select(piece => new SynthesisStatusSegment
             {
                 StartTime = piece.StartTime,
@@ -178,6 +180,7 @@ internal sealed class NeutrinoTauSynthesisSession : IVoiceSynthesisSession
             piece.Synthesizing = false;
             if (!_disposed)
             {
+                EnsureResegmented();
                 _statusChanged.Invoke();
             }
         }
@@ -465,7 +468,6 @@ internal sealed class NeutrinoTauSynthesisSession : IVoiceSynthesisSession
             return null;
         }
 
-        EnsureResegmented();
         foreach (var piece in _pieces)
         {
             if (!piece.Dirty || piece.Failed)
@@ -483,7 +485,7 @@ internal sealed class NeutrinoTauSynthesisSession : IVoiceSynthesisSession
 
     private void EnsureResegmented()
     {
-        if (!_needsResegment || _pieces.Any(piece => piece.Synthesizing))
+        if (_disposed || !_needsResegment || _pieces.Any(piece => piece.Synthesizing))
         {
             return;
         }
@@ -533,12 +535,13 @@ internal sealed class NeutrinoTauSynthesisSession : IVoiceSynthesisSession
             });
         }
 
+        _pieces.Clear();
+        _pieces.AddRange(newPieces);
         foreach (var piece in unmatchedPieces)
         {
             piece.AudioSegment?.Dispose();
         }
-        _pieces.Clear();
-        _pieces.AddRange(newPieces);
+        _statusChanged.Invoke();
     }
 
     private void ClearSynthesizedProducts()
