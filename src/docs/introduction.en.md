@@ -15,6 +15,14 @@ Enter the singer's folder name from NEUTRINO's `model` directory in `Singer (mod
 Use the folder name, which may differ from the singer's display name. Clear the image field or remove the entry to unset the background.
 Restart TuneLab to apply the images to the piano roll.
 
+## Long Notes
+
+`-` or `ー` are treated as long notes.
+Long notes are processed as follows:
+
+- The pitch is generated as the vowel that is being extended. For example, `さ` `ー` is generated as `さ` `あ`.
+- Subsequent generation is treated as the previous vowel being extended. For example, `さ` `ー` is treated as one long `さ`.
+
 ## Part Properties
 
 ### `styleShift`
