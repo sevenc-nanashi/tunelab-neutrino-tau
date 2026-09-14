@@ -16,6 +16,16 @@ public unsafe sealed class NeutrinoTauVoiceEngine : IVoiceSynthesisEngine, IExte
         {
             { (NeutrinoPathSettingKey, "NEUTRINO Path"), PathPickerConfig.CreateFolder() },
             { (PreserveSynthesisFilesSettingKey, "Preserve synthesis files"), CheckBoxConfig.Create(false) },
+            {
+                (SingerBackgroundsSettingKey, "Singer backgrounds (restart required)"),
+                ListConfig.Create(
+                    Enumerable.Repeat<IControllerConfig>(
+                        SingerBackgroundConfig,
+                        context.Settings.GetValue(SingerBackgroundsSettingKey, PropertyArray.Empty).Count
+                    ).ToArray(),
+                    [new AddableElement(SingerBackgroundConfig)]
+                )
+            },
         };
         return ObjectConfig.Create(properties);
     }
@@ -24,9 +34,26 @@ public unsafe sealed class NeutrinoTauVoiceEngine : IVoiceSynthesisEngine, IExte
     {
         var neutrinoPath = settings.GetString(NeutrinoPathSettingKey, string.Empty);
         var preserveSynthesisFiles = settings.GetBoolean(PreserveSynthesisFilesSettingKey, false);
+        var singerBackgrounds = new Dictionary<string, string>();
+        foreach (var entry in settings.GetValue(SingerBackgroundsSettingKey, PropertyArray.Empty))
+        {
+            entry.ToObject(out var background);
+            var imagePath = background!.GetString("image");
+            if (string.IsNullOrWhiteSpace(imagePath))
+                continue;
+
+            var singerId = background.GetString("singer_id");
+            ArgumentException.ThrowIfNullOrWhiteSpace(singerId);
+            if (!Path.IsPathFullyQualified(imagePath) || !File.Exists(imagePath))
+                throw new FileNotFoundException($"Select an existing background image for singer '{singerId}'.", imagePath);
+            if (!singerBackgrounds.TryAdd(singerId, imagePath))
+                throw new ArgumentException($"A background is already configured for singer '{singerId}'.");
+        }
         if (
           _nativeEngine != null
-          && (neutrinoPath != _neutrinoPath || preserveSynthesisFiles != _preserveSynthesisFiles)
+          && (neutrinoPath != _neutrinoPath || preserveSynthesisFiles != _preserveSynthesisFiles
+              || singerBackgrounds.Count != _singerBackgrounds.Count
+              || singerBackgrounds.Any(pair => !_singerBackgrounds.TryGetValue(pair.Key, out var path) || path != pair.Value))
         )
         {
             TuneLabContext.Global.GetLogger().Info(
@@ -35,6 +62,7 @@ public unsafe sealed class NeutrinoTauVoiceEngine : IVoiceSynthesisEngine, IExte
         }
         _neutrinoPath = neutrinoPath;
         _preserveSynthesisFiles = preserveSynthesisFiles;
+        _singerBackgrounds = singerBackgrounds;
     }
 
     public void Init()
@@ -166,6 +194,9 @@ public unsafe sealed class NeutrinoTauVoiceEngine : IVoiceSynthesisEngine, IExte
                   {
                       Name = voice.Name,
                       Description = voice.Description,
+                      Portrait = _singerBackgrounds.TryGetValue(voice.Id, out var imagePath)
+                          ? new FileImageResource(imagePath)
+                          : null,
                   }
                 );
             }
@@ -195,10 +226,23 @@ public unsafe sealed class NeutrinoTauVoiceEngine : IVoiceSynthesisEngine, IExte
     private Native.CEngine* _nativeEngine;
     private string _neutrinoPath = string.Empty;
     private bool _preserveSynthesisFiles;
+    private Dictionary<string, string> _singerBackgrounds = [];
     private readonly OrderedMap<string, VoiceSourceInfo> _voiceSourceInfos = [];
 
     private const string NeutrinoPathSettingKey = "neutrino_path";
     private const string PreserveSynthesisFilesSettingKey = "preserve_synthesis_files";
+    private const string SingerBackgroundsSettingKey = "singer_backgrounds";
+    private static readonly ObjectConfig SingerBackgroundConfig = ObjectConfig.Create(
+        new OrderedMap<PropertyKey, IControllerConfig>
+        {
+            { ("singer_id", "Singer (model folder name)"), TextBoxConfig.Create() },
+            {
+                ("image", "Background image"),
+                PathPickerConfig.CreateFile()
+                    .AppendFileType("Images", "*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.bmp")
+            },
+        }
+    );
     private static readonly OrderedMap<PropertyKey, AutomationConfig> EmptyAutomationConfigs = [];
     private static readonly ObjectConfig PartPropertyConfig = ObjectConfig.Create(
       new OrderedMap<PropertyKey, IControllerConfig>

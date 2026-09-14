@@ -9,6 +9,13 @@ Neutrinoのパッケージをダウンロードして展開し、モデルをイ
 拡張機能の設定でNeutrinoがインストールされているパスを「NEUTRINO Path」に設定してください。
 例えば、`neutrino.exe` が `E:/tools/neutrino/bin/neutrino.exe` にある場合、"NEUTRINO Path" は `E:/tools/neutrino` になります。
 
+## 立ち絵設定
+
+`Settings` > `Extensions` > `Neutrino Tau` の `Singer backgrounds (restart required)` からキャラクターの立ち絵を設定できます。
+`+`ボタンを押したあと、`Singer (model folder name)` には NEUTRINO の `model` フォルダー内の歌手フォルダー名を入力し、`Background image` から画像を選択してください。
+例えば琴葉葵（`AOI`）の背景画像を設定する場合は、`Singer` に `AOI` を入力し、`Background image` に画像を設定します。
+画像欄を空にするか項目を削除すると、そのキャラクターの背景設定を解除できます。変更は TuneLab の再起動後に反映されます。
+
 ## パートのプロパティ
 
 ### `styleShift`

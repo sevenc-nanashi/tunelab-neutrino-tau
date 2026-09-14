@@ -13,6 +13,13 @@ Neutrino Tau for TuneLab は [TuneLab](https://github.com/LiuYunPlayer/TuneLab) 
 4. `Extensions`から`Install/Update...`からダウンロードした `.tlx` ファイルを選択してインストールします。
 5. TuneLab の `Settings` > `Extensions` > `Neutrino Tau` を開き、`NEUTRINO Path` の `...` ボタンから NEUTRINO のインストール先フォルダーを選択します。
 
+## キャラクターごとの背景画像
+
+`Settings` > `Extensions` > `Neutrino Tau` の `Singer backgrounds (restart required)` からキャラクターごとの背景画像を設定できます。
+`+`ボタンを押したあと、`Singer (model folder name)` には NEUTRINO の `model` フォルダー内の歌手フォルダー名を入力し、`Background image` から画像を選択してください。
+例えば琴葉葵（`AOI`）の背景画像を設定する場合は、`Singer` に `AOI` を入力し、`Background image` に画像を設定します。
+画像欄を空にするか項目を削除すると、そのキャラクターの背景設定を解除できます。変更は TuneLab の再起動後に反映されます。
+
 ## パートのプロパティ
 
 ### `styleShift`

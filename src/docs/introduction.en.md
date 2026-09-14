@@ -8,6 +8,13 @@ TuneLab Extension for [Neutrino Tau](https://studio-neutrino.com/).
 After downloading and extracting the Neutrino package, and installing models to use, set "NEUTRINO Path" in the extension settings to the path where Neutrino is installed.  
 For example, if your `neutrino.exe` is located at `E:/tools/neutrino/bin/neutrino.exe`, set "NEUTRINO Path" to `E:/tools/neutrino`.
 
+## Singer Backgrounds
+
+In `Settings` > `Extensions` > `Neutrino Tau`, press `+` under `Singer backgrounds (restart required)` to add a singer.
+Enter the singer's folder name from NEUTRINO's `model` directory in `Singer (model folder name)` and select a `Background image`.
+Use the folder name, which may differ from the singer's display name. Clear the image field or remove the entry to unset the background.
+Restart TuneLab to apply the images to the piano roll.
+
 ## Part Properties
 
 ### `styleShift`
@@ -36,4 +43,3 @@ but the final waveform synthesis will still be based on `C4`. (with simply shift
 
 `pitchShiftCents` is a pitch shift in cents that is applied to the final F0.
 This value is independent of `styleShift` and `waveformStyleShift`, and is applied to the final F0 for fine-tuning the pitch.
-
