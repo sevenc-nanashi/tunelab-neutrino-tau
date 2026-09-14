@@ -37,9 +37,9 @@ jobs:
         shell: pwsh
         run: |
           $version = "${{ inputs.version }}"
-          $manifest = Get-Content -LiteralPath "manifest.json" -Raw | ConvertFrom-Json
+          $manifest = Get-Content -LiteralPath "src/manifest.json" -Raw | ConvertFrom-Json
           $manifest.version = $version
-          $manifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath "manifest.json" -Encoding utf8
+          $manifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath "src/manifest.json" -Encoding utf8
 
       - name: Pack extension
         shell: pwsh
