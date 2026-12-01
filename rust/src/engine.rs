@@ -310,10 +310,8 @@ impl Engine {
             .last()
             .expect("waveform timings must contain a trailing pause")
             .end_time_ns;
-        let expected_frames = end_time_ns
-            .checked_add(FRAME_DURATION_NS / 2)
-            .expect("waveform timing end must fit in nanoseconds")
-            / FRAME_DURATION_NS;
+        // NEUTRINO includes the frame at the timing endpoint, even on a 10ms boundary.
+        let expected_frames = end_time_ns / FRAME_DURATION_NS + 1;
         let expected_frames =
             usize::try_from(expected_frames).expect("waveform frame count must fit in usize");
         if f0_values.len() > expected_frames {
@@ -1228,10 +1226,10 @@ mod tests {
 
     #[test]
     fn truncates_only_excess_f0_frames_to_waveform_timing() {
-        let timings = vec![timing(0, 4_256_166_600, "pau")];
-        let mut excessive_f0 = vec![0.0; 433];
+        let timings = vec![timing(0, 9_500_085_100, "pau")];
+        let mut excessive_f0 = vec![0.0; 958];
         Engine::truncate_f0_to_timing(&mut excessive_f0, &timings);
-        assert_eq!(excessive_f0.len(), 426);
+        assert_eq!(excessive_f0.len(), 951);
 
         let timings = vec![timing(0, 10_500_000_000, "pau")];
         let mut accepted_short_f0 = vec![0.0; 1049];
